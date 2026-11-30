@@ -30,14 +30,22 @@ const unsigned long TURN_TIMEOUT = 10000;
 const float HEADING_KP = 3.0;
 const int turnAngle = 110;
 float heading = 0;
-const float headingOffset = 0.0;
+float headingOffset = 0.0;
 String headingCommand = "";
 String distanceCommand = "";
+int driveSpeedPercent = 39;
 
 void setup() {
   lcd.begin(20,4);
   Serial.begin(9600);
   Wire.begin();
+  if (readCompass()) {
+    headingOffset = heading;
+  }
+  
+  else {
+    Serial.println("Face true north and reset");
+  }
   pinMode(Motor_L_dir_pin, OUTPUT);
   pinMode(Motor_R_dir_pin, OUTPUT);
   pinMode(Motor_L_pwm_pin, OUTPUT);
@@ -63,7 +71,7 @@ void loop() {
   yValue = analogRead(A9);
   xValuePercentage = (xValue/1023.0) * 100;
   yValuePercentage = (yValue/1023.0) * 100;
-  // int(255 * xValuePercentage)
+
   if(counter % 2 == 0) {
     interface1();
   } else {
@@ -142,7 +150,41 @@ void readValues(){
     Serial.print("Message received, content: ");  
     Serial.println(message);
 
-    if (message.indexOf("LCD") > -1){
+    message.trim();
+    if (message.startsWith("Move:")) {
+      distanceCommand = message;
+      interface1();
+      moveCar(message.substring(5).toInt());
+    }
+    else if (message.startsWith("Speed:")){
+      String value = message.substring(6);
+      int percent = value.toInt();
+
+      if(percent >= 1 && percent <= 100 && value == String(percent)){
+        driveSpeedPercent = percent;
+        Serial.print("Drive speed set to ");
+        Serial.println(driveSpeedPercent);
+      }
+      else{
+        Serial.println("Enter number from 1 to 100");
+      }
+    }
+    else if (message.startsWith("Turn:")) {
+      int turnDegrees = message.substring(5).toInt();
+      if (!readCompass()) {
+        Serial.println("Cannot turn: compass read failed.");
+        return;
+      }
+      int target = ((int)heading + turnDegrees) % 360;
+      if (target < 0) target += 360;
+      Serial.print("Turning to heading: ");
+      Serial.println(target);
+      find_heading(target);
+    }
+    else if (message == "find:North") { // North
+      find_heading(0);
+    }
+    else if (message.indexOf("LCD") > -1){
       Serial.println("Command = LCD ");
       int pos_s = message.indexOf(":");
 
@@ -218,8 +260,9 @@ void moveCar(int distanceCm) {
   rightPulses = 0;
   interrupts();
 
-  analogWrite(Motor_L_pwm_pin, 100);
-  analogWrite(Motor_R_pwm_pin, 100);
+  int motorPwm = 255 * driveSpeedPercent / 100;
+  analogWrite(Motor_L_pwm_pin, motorPwm);
+  analogWrite(Motor_R_pwm_pin, motorPwm);
 
   bool leftRunning = true;
   bool rightRunning = true;
