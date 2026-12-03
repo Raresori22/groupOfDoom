@@ -18,9 +18,14 @@ LiquidCrystal lcd(rs, en, d4, d5, d6, d7);
 volatile int counter = 0;
 volatile unsigned long lastInterruptTime = 0;
 volatile bool buttonPressed = false;
+volatile unsigned long leftPulses = 0;
+volatile unsigned long rightPulses = 0;
+const int MIN_DRIVE_PWM = 60;
 const unsigned long debounceDelay = 200;
+const float leftPulsesPerCm = 13.11;     // Enter your measured value
+const float rightPulsesPerCm = 13.45;    // Enter your measured value
 
-
+int mode = 0;
 int xValue, yValue;
 float xValuePercentage, yValuePercentage;
 int joystickButtonPin = 18;
@@ -44,7 +49,7 @@ void setup() {
   }
   
   else {
-    Serial.println("Face true north and reset");
+    Serial.println("Face true north and reset"); // ERROR: compass not found at startup
   }
   pinMode(Motor_L_dir_pin, OUTPUT);
   pinMode(Motor_R_dir_pin, OUTPUT);
@@ -56,15 +61,12 @@ void setup() {
   attachInterrupt(digitalPinToInterrupt(joystickButtonPin), buttonInterrupt, FALLING);
   attachInterrupt(digitalPinToInterrupt(LEFT_ENCA), leftEncoderISR, RISING);
   attachInterrupt(digitalPinToInterrupt(RIGHT_ENCA), rightEncoderISR, RISING);
-  lcd.setCursor(0,2);
-  lcd.print("Left A: 0");
-  lcd.setCursor(0,3);
-  lcd.print("Right A: 0");
 }
 
 void loop() {
   readCompass();
   showHeading();
+  showPulses();
   readValues();
 
   xValue = analogRead(A8);
@@ -78,12 +80,12 @@ void loop() {
    interface2();
   }
   if(buttonPressed) {
-    buttonPressed = false;
     counter++;
-    driveRoute();
     buttonPressed = false;
+    while (Serial.available() > 0) Serial.read();
   }
-  // controlCar();
+  if(mode == 1) 
+  controlCar();
 
   delay(100);
 }
@@ -96,8 +98,6 @@ void buttonInterrupt() {
   lastInterruptTime = now;
 }
 
-volatile unsigned long leftPulses = 0;
-volatile unsigned long rightPulses = 0;
 
 void leftEncoderISR() {
   leftPulses++;
@@ -141,13 +141,17 @@ void controlCar() {
 
 }
 
-const float leftPulsesPerCm = 13.11;     // Enter your measured value
-const float rightPulsesPerCm = 13.45;    // Enter your measured value
-
 void readValues(){
   if (Serial.available() > 0){
-    String message = Serial.readStringUntil('\n'); 
-    Serial.print("Message received, content: ");  
+    String message = Serial.readStringUntil('\n');
+
+    if (mode == 1) {                         // Drive mode: discard web commands
+      Serial.print("Ignored (drive mode): ");
+      Serial.println(message);
+      return;
+    }
+
+    Serial.print("Message received, content: ");
     Serial.println(message);
 
     message.trim();
@@ -166,54 +170,53 @@ void readValues(){
         Serial.println(driveSpeedPercent);
       }
       else{
-        Serial.println("Enter number from 1 to 100");
+        Serial.println("Enter number from 1 to 100"); // ERROR: invalid speed value
       }
     }
     else if (message.startsWith("Turn:")) {
       int turnDegrees = message.substring(5).toInt();
       if (!readCompass()) {
-        Serial.println("Cannot turn: compass read failed.");
+        Serial.println("Cannot turn: compass read failed."); // ERROR: compass read failed before turn
         return;
       }
       int target = ((int)heading + turnDegrees) % 360;
       if (target < 0) target += 360;
+
+      headingCommand = "deg:" + String(target);
+      interface1();
+
       Serial.print("Turning to heading: ");
       Serial.println(target);
       find_heading(target);
     }
-    else if (message == "find:North") { // North
+    else if (message == "find:North") {
       find_heading(0);
     }
     else if (message.indexOf("LCD") > -1){
       Serial.println("Command = LCD ");
       int pos_s = message.indexOf(":");
-
       if (pos_s > -1){
         String stat = message.substring(pos_s + 1);
         lcd.setCursor(0,0);
         lcd.print(stat);
-      } 
+      }
     }
-
     else if(message.indexOf("dist") > -1){
       Serial.println("Command = dist ");
       int pos_s = message.indexOf(":");
       if (pos_s > -1){
-        message.trim();
         distanceCommand = message;
         interface1();
         int distance = message.substring(pos_s + 1).toInt();
         moveCar(distance);
       }
     }
-
     else if(message.indexOf("degree") > -1){
       Serial.println("Command = degree ");
       handleDegreeCommand(message);
     }
-
     else{
-	    Serial.println("No greeting found, try typing Print:Hi or Print:Hello\n");
+      Serial.println("Unknown command"); // ERROR: unknown command from ESP
     }
   }
 }
@@ -225,7 +228,7 @@ void handleDegreeCommand(String message) {
 
   int degree = message.substring(pos + 1).toInt();
   if (degree < 0 || degree >= 360) {
-    Serial.println("Heading must be between 0 and 359 degrees.");
+    Serial.println("Heading must be between 0 and 359 degrees.");  // ERROR: heading out of range
     return;
   }
 
@@ -240,7 +243,7 @@ void moveCar(int distanceCm) {
   if (distanceCm == 0) return;
 
   if (leftPulsesPerCm <= 0 || rightPulsesPerCm <= 0) {
-    Serial.println("Enter both pulses-per-cm values first.");
+    Serial.println("Enter both pulses-per-cm values first.");  // ERROR: encoder not calibrated
     return;
   }
 
@@ -260,7 +263,7 @@ void moveCar(int distanceCm) {
   rightPulses = 0;
   interrupts();
 
-  int motorPwm = 255 * driveSpeedPercent / 100;
+  int motorPwm = map(driveSpeedPercent, 1, 100, MIN_DRIVE_PWM, 255);
   analogWrite(Motor_L_pwm_pin, motorPwm);
   analogWrite(Motor_R_pwm_pin, motorPwm);
 
@@ -299,7 +302,7 @@ void moveCar(int distanceCm) {
     if (millis() - lastProgressTime >= STALL_TIMEOUT) {
       analogWrite(Motor_L_pwm_pin, 0);
       analogWrite(Motor_R_pwm_pin, 0);
-      Serial.println("Stopped: encoder stalled");
+      Serial.println("Stopped: encoder stalled"); // ERROR: encoder stalled / wheel blocked
       break;
     }
   }
@@ -309,61 +312,47 @@ void moveCar(int distanceCm) {
   unsigned long finalRight = rightPulses;
   interrupts();
 
-  Serial.print("Left: ");
-  Serial.print(finalLeft);
-  Serial.print(" / ");
-  Serial.println(leftTarget);
-
-  Serial.print("Right: ");
-  Serial.print(finalRight);
-  Serial.print(" / ");
-  Serial.println(rightTarget);
-
-  lcd.setCursor(0, 2);
-  lcd.print("Left A: ");
-  lcd.print(finalLeft);
-  lcd.print("    ");
-  lcd.setCursor(0, 3);
-  lcd.print("Right A: ");
-  lcd.print(finalRight);
-  lcd.print("    ");
-
-
+  showPulses();
 }
 
 
 void interface1() {
     lcd.setCursor(0, 0);
-    lcd.print("x:");
-    lcd.print(xValue);
-    lcd.print("    ");
-    lcd.setCursor(6, 0);
-    lcd.print(xValuePercentage, 0);
-    lcd.print("%    ");
-    lcd.setCursor(10, 0);
-    lcd.print(headingCommand.substring(0, 10));
+    lcd.print("Mode: ESP     ");          
+    lcd.setCursor(0, 1);                        
+    lcd.print(headingCommand.substring(0, 10)); 
+    lcd.print("    ");                          
+    lcd.setCursor(10, 1);                      
+    lcd.print(distanceCommand.substring(0, 10)); 
     lcd.print("  ");
-    lcd.setCursor(0, 1);
-    lcd.print("y:");
-    lcd.print(yValue);
-    lcd.print("    ");
-    lcd.setCursor(6, 1);
-    lcd.print(yValuePercentage, 0);
-    lcd.print("%   ");
-    lcd.setCursor(10, 1);
-    lcd.print(distanceCommand.substring(0, 10));
-    lcd.print("  ");
-
+    mode = 0;
 }
 
 void interface2() {
     lcd.setCursor(0, 0);
-    lcd.print("Push Counter:");
-    lcd.print(counter);
-    lcd.print("   ");
-
+    lcd.print("Mode: Joystick");
     lcd.setCursor(0, 1);
-    lcd.print("                "); 
+    lcd.print("X:");
+    lcd.print((int)xValuePercentage);
+    lcd.print("%  Y:");
+    lcd.print((int)yValuePercentage);
+    lcd.print("%        ");   // clear leftovers
+    mode = 1;
+}
+
+void showPulses() {
+  noInterrupts();
+  unsigned long l = leftPulses;
+  unsigned long r = rightPulses;
+  interrupts();
+
+  lcd.setCursor(0, 2);
+  lcd.print("L:"); lcd.print(l); lcd.print("  ");
+  lcd.print(l / leftPulsesPerCm, 1); lcd.print("cm     ");
+
+  lcd.setCursor(0, 3);
+  lcd.print("R:"); lcd.print(r); lcd.print("  ");
+  lcd.print(r / rightPulsesPerCm, 1); lcd.print("cm     ");
 }
 
 bool readCompass() {
@@ -416,9 +405,9 @@ void showHeading() {
   Serial.print(" ");
   Serial.println(direction);*/
 
-  lcd.setCursor(14, 2);
+  lcd.setCursor(14, 0);
   lcd.print("      ");
-  lcd.setCursor(14, 2);
+  lcd.setCursor(14, 0);
   lcd.print((int)heading);
   lcd.print(" ");
   lcd.print(direction);
@@ -431,7 +420,7 @@ void find_heading(int given_degree) {
     if (readCompass() == false) {
       analogWrite(Motor_L_pwm_pin, 0);
       analogWrite(Motor_R_pwm_pin, 0);
-      Serial.println("Compass read failed");
+      Serial.println("Compass read failed"); // ERROR: compass read failed during turn
       break;
     }
     showHeading();
@@ -453,7 +442,7 @@ void find_heading(int given_degree) {
     if (millis() - startTime > TURN_TIMEOUT) {
       analogWrite(Motor_L_pwm_pin, 0);
       analogWrite(Motor_R_pwm_pin, 0);
-      Serial.println("Stopped: turn timeout");
+      Serial.println("Stopped: turn timeout"); // ERROR: turn timeout
       break;
     }
 
@@ -476,118 +465,3 @@ void find_heading(int given_degree) {
   }
 }
 
-bool driveStraight(float distance, int speedPercent, int holdHeading) {
-  int speed = 255 * speedPercent / 100;
-  unsigned long leftCount = 0, rightCount = 0;
-  unsigned long lastLeftCount = 0, lastRightCount = 0;
-  unsigned long lastProgressTime = millis();
-  const unsigned long STALL_TIMEOUT = 1000;
-
-  noInterrupts();
-  leftPulses = 0;
-  rightPulses = 0;
-  interrupts();
-
-  digitalWrite(Motor_L_dir_pin, Motor_forward);
-  digitalWrite(Motor_R_dir_pin, Motor_forward);
-
-  while (true) {
-    noInterrupts();
-    leftCount = leftPulses;
-    rightCount = rightPulses;
-    interrupts();
-
-    float leftCm = leftCount / leftPulsesPerCm;
-    float rightCm = rightCount / rightPulsesPerCm;
-    if ((leftCm + rightCm) / 2 >= distance) {
-      break;
-    }
-
-    int correction = 0;
-    if (readCompass() == true) {
-      float error = holdHeading - heading;
-      if (error > 180) {
-        error = error - 360;
-      }
-      if (error < -180) {
-        error = error + 360;
-      }
-      correction = error * HEADING_KP;
-      correction = constrain(correction, -speed / 2, speed / 2);
-    }
-
-    analogWrite(Motor_L_pwm_pin, constrain(speed + correction, 0, 255));
-    analogWrite(Motor_R_pwm_pin, constrain(speed - correction, 0, 255));
-
-    if (leftCount != lastLeftCount || rightCount != lastRightCount) {
-      lastProgressTime = millis();
-    }
-    lastLeftCount = leftCount;
-    lastRightCount = rightCount;
-
-    if (millis() - lastProgressTime >= STALL_TIMEOUT) {
-      analogWrite(Motor_L_pwm_pin, 0);
-      analogWrite(Motor_R_pwm_pin, 0);
-      Serial.println("Stopped: encoder stalled");
-      return false;
-    }
-  }
-
-  analogWrite(Motor_L_pwm_pin, 0);
-  analogWrite(Motor_R_pwm_pin, 0);
-
-  Serial.print("Left: ");
-  Serial.print(leftCount);
-  Serial.print("  Right: ");
-  Serial.println(rightCount);
-
-  lcd.setCursor(0, 2);
-  lcd.print("Left A: ");
-  lcd.print(leftCount);
-  lcd.print("  ");
-  lcd.setCursor(0, 3);
-  lcd.print("Right A: ");
-  lcd.print(rightCount);
-  lcd.print("  ");
-
-  return true;
-}
-
-void driveRoute() {
-  if (readCompass() == false) {
-    Serial.println("Compass read failed");
-    return;
-  }
-
-  int firstHeading = heading;
-  int secondHeading = firstHeading - turnAngle;
-  if (secondHeading < 0) {
-    secondHeading = secondHeading + 360;
-  }
-  int thirdHeading = secondHeading - turnAngle;
-  if (thirdHeading < 0) {
-    thirdHeading = thirdHeading + 360;
-  }
-
-  Serial.println("Route start");
-
-  if (driveStraight(20, 75, firstHeading) == false) {
-    return;
-  }
-  delay(300);
-  find_heading(secondHeading);
-  delay(300);
-
-  if (driveStraight(13, 25, secondHeading) == false) {
-    return;
-  }
-  delay(300);
-  find_heading(thirdHeading);
-  delay(300);
-
-  if (driveStraight(20, 50, thirdHeading) == false) {
-    return;
-  }
-
-  Serial.println("Route done");
-}
