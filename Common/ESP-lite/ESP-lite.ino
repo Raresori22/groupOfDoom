@@ -55,6 +55,10 @@ void setup() {
   server.on("/find-east",  []() { handleHeading(90); });
   server.on("/find-south", []() { handleHeading(180); });
   server.on("/find-west",  []() { handleHeading(270); });
+  server.on("/calibrate-north", HTTP_POST, []() {
+    Serial.println("Calibrate:North");
+    server.send(204);
+  });
 
 
   //  If someone tries to access a URL that does not exist (e.g. due to a typo), call the handleNotFound function

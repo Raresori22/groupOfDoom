@@ -22,8 +22,8 @@ volatile unsigned long leftPulses = 0;
 volatile unsigned long rightPulses = 0;
 const int MIN_DRIVE_PWM = 60;
 const unsigned long debounceDelay = 200;
-const float leftPulsesPerCm = 13.11;     // Enter your measured value
-const float rightPulsesPerCm = 13.45;    // Enter your measured value
+const float leftPulsesPerCm = 13.53;     // Enter your measured value
+const float rightPulsesPerCm = 13.34;    // Enter your measured value
 
 int mode = 0;
 int xValue, yValue;
@@ -31,13 +31,12 @@ float xValuePercentage, yValuePercentage;
 int joystickButtonPin = 18;
 
 const int headingTolerance = 4;
-const unsigned long TURN_TIMEOUT = 10000;
 const float HEADING_KP = 3.0;
 const int turnAngle = 110;
 float heading = 0;
 float headingOffset = 0.0;
 String headingCommand = "";
-String distanceCommand = "";
+String driveCommand = "";
 int driveSpeedPercent = 39;
 
 void setup() {
@@ -156,7 +155,7 @@ void readValues(){
 
     message.trim();
     if (message.startsWith("Move:")) {
-      distanceCommand = message;
+      driveCommand = message;
       interface1();
       moveCar(message.substring(5).toInt());
     }
@@ -166,6 +165,8 @@ void readValues(){
 
       if(percent >= 1 && percent <= 100 && value == String(percent)){
         driveSpeedPercent = percent;
+        driveCommand = message + "%";
+        interface1();
         Serial.print("Drive speed set to ");
         Serial.println(driveSpeedPercent);
       }
@@ -189,6 +190,17 @@ void readValues(){
       Serial.println(target);
       find_heading(target);
     }
+    else if (message == "Calibrate:North") {
+      if (readCompass()) {
+        // Recover the raw bearing before replacing the existing offset.
+        headingOffset += heading;
+        if (headingOffset >= 360.0) headingOffset -= 360.0;
+        heading = 0.0;
+        showHeading();
+      } else {
+        Serial.println("Cannot calibrate: compass read failed."); // ERROR handling
+      }
+    }
     else if (message == "find:North") {
       find_heading(0);
     }
@@ -205,7 +217,7 @@ void readValues(){
       Serial.println("Command = dist ");
       int pos_s = message.indexOf(":");
       if (pos_s > -1){
-        distanceCommand = message;
+        driveCommand = message;
         interface1();
         int distance = message.substring(pos_s + 1).toInt();
         moveCar(distance);
@@ -264,7 +276,7 @@ void moveCar(int distanceCm) {
   interrupts();
 
   int motorPwm = map(driveSpeedPercent, 1, 100, MIN_DRIVE_PWM, 255);
-  analogWrite(Motor_L_pwm_pin, motorPwm);
+  analogWrite(Motor_L_pwm_pin, max(MIN_DRIVE_PWM, motorPwm - 10));
   analogWrite(Motor_R_pwm_pin, motorPwm);
 
   bool leftRunning = true;
@@ -322,9 +334,7 @@ void interface1() {
     lcd.setCursor(0, 1);                        
     lcd.print(headingCommand.substring(0, 10)); 
     lcd.print("    ");                          
-    lcd.setCursor(10, 1);                      
-    lcd.print(distanceCommand.substring(0, 10)); 
-    lcd.print("  ");
+    lcd.print((driveCommand + "          ").substring(0, 10));
     mode = 0;
 }
 
@@ -332,11 +342,10 @@ void interface2() {
     lcd.setCursor(0, 0);
     lcd.print("Mode: Joystick");
     lcd.setCursor(0, 1);
-    lcd.print("X:");
-    lcd.print((int)xValuePercentage);
-    lcd.print("%  Y:");
-    lcd.print((int)yValuePercentage);
-    lcd.print("%        ");   // clear leftovers
+    char joystickRow[21];
+    snprintf(joystickRow, sizeof(joystickRow), "X:%3d%%    Y:%3d%%    ",
+             (int)xValuePercentage, (int)yValuePercentage);
+    lcd.print(joystickRow);
     mode = 1;
 }
 
@@ -414,54 +423,59 @@ void showHeading() {
 }
 
 void find_heading(int given_degree) {
+  if (driveCommand == "failure") {
+    driveCommand = "";
+    interface1();
+  }
+
   unsigned long startTime = millis();
+  bool turnFailed = false;
+  bool lastClockwise = false;
 
   while (true) {
-    if (readCompass() == false) {
-      analogWrite(Motor_L_pwm_pin, 0);
-      analogWrite(Motor_R_pwm_pin, 0);
-      Serial.println("Compass read failed"); // ERROR: compass read failed during turn
+    if (!readCompass()) {
+      Serial.println("Compass read failed"); // ERROR handling
       break;
     }
+
     showHeading();
 
     float error = given_degree - heading;
-    if (error > 180) {
-      error = error - 360;
-    }
-    if (error < -180) {
-      error = error + 360;
-    }
+    if (error > 180) error -= 360;
+    if (error < -180) error += 360;
 
-    if (error >= -headingTolerance && error <= headingTolerance) {
-      analogWrite(Motor_L_pwm_pin, 0);
-      analogWrite(Motor_R_pwm_pin, 0);
+    if (abs(error) <= headingTolerance) break;
+
+    unsigned long turnElapsed = millis() - startTime;
+    bool clockwise = error > 0;
+    int speed = 100;
+
+    // ERROR handling: Escalate if the target heading has not been reached.
+    if (turnElapsed >= 15000) {
+      turnFailed = true;
       break;
-    }
-
-    if (millis() - startTime > TURN_TIMEOUT) {
-      analogWrite(Motor_L_pwm_pin, 0);
-      analogWrite(Motor_R_pwm_pin, 0);
-      Serial.println("Stopped: turn timeout"); // ERROR: turn timeout
-      break;
-    }
-
-    int speed;
-    if (error > 0) {
-      speed = error * 2;
-      digitalWrite(Motor_L_dir_pin, Motor_forward);
-      digitalWrite(Motor_R_dir_pin, Motor_return);
+    } else if (turnElapsed >= 10000) {
+      clockwise = !lastClockwise;
+      speed = 255;
     } else {
-      speed = -error * 2;
-      digitalWrite(Motor_L_dir_pin, Motor_return);
-      digitalWrite(Motor_R_dir_pin, Motor_forward);
+      lastClockwise = clockwise;
+      if (turnElapsed >= 5000) speed = 255;
     }
-    speed = constrain(speed, 60, 150);
 
+    digitalWrite(Motor_L_dir_pin, clockwise ? Motor_forward : Motor_return);
+    digitalWrite(Motor_R_dir_pin, clockwise ? Motor_return : Motor_forward);
     analogWrite(Motor_L_pwm_pin, speed);
     analogWrite(Motor_R_pwm_pin, speed);
 
     delay(10);
+  }
+
+  analogWrite(Motor_L_pwm_pin, 0);
+  analogWrite(Motor_R_pwm_pin, 0);
+
+  if (turnFailed) {
+    driveCommand = "failure"; // ERROR handling
+    interface1();             // ERROR handling
   }
 }
 
