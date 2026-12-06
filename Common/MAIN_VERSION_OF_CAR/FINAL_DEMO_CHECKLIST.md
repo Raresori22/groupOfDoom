@@ -33,13 +33,13 @@
 - [x] Shows compass degrees and direction in both modes.
 - [x] Shows encoder counts and calculated centimeters for both wheels in both modes.
 - [x] Shows both joystick axes as percentages in joystick mode.
-- [X] Show the latest ESP command in ESP mode, including speed changes. The LCD currently keeps separate heading and distance fields, and a speed change updates neither.
+- [X] Show the latest ESP command in ESP mode, including speed changes. Row 2 of the LCD shows the last heading command (e.g. `deg:90`) on the left and the last move/speed command (e.g. `Move:10`, `Speed:50%`) or `failure` on the right.
 - [X] Check the LCD on the car in both modes while driving and turning.
 ## Error handling and code quality
 
 - [x] The Mega reports encoder stalls, turn timeouts, and compass read failures over Serial.
 - [x] Show an error on the LCD for the chosen error-handling implementation and demonstrate it. The rubric requires one implementation.
-- [ ] Mark error-handling lines with the exact `// ERROR handling` comment requested by the guidelines.
+- [x] Mark error-handling lines with the exact `// ERROR handling` comment requested by the guidelines.
 - [x] The sketches organize driving, turning, LCD updates, and web request handling into functions.
 - [ ] Finish code cleanup for Moodle. Remove unused variables and commented-out debug output, and correct stale comments that still refer to the old distance buttons.
 

@@ -7,38 +7,41 @@
 #define Motor_R_dir_pin  8
 #define Motor_L_pwm_pin  9
 #define Motor_R_pwm_pin  10
+#define Joystick_Button_Pin 18
 #define LEFT_ENCA 3
 #define RIGHT_ENCA 2
 #define CMPS14_address 0x60
 
-
+ 
 const int rs = 37, en = 36, d4 = 35, d5 = 34, d6 = 33, d7 = 32;
-LiquidCrystal lcd(rs, en, d4, d5, d6, d7);
+LiquidCrystal lcd(rs, en, d4, d5, d6, d7); // LCD pin values 
 
-volatile int counter = 0;
-volatile unsigned long lastInterruptTime = 0;
-volatile bool buttonPressed = false;
-volatile unsigned long leftPulses = 0;
-volatile unsigned long rightPulses = 0;
+// volatile for interrupts
+volatile int counter = 0; // counter for amount of button presses
+volatile unsigned long lastInterruptTime = 0; // millis() time of the last button interrupt
+volatile unsigned long leftPulses = 0; // Encoder pulses on the left motor 
+volatile unsigned long rightPulses = 0; // Encoder pulses on the right motor
+volatile bool buttonPressed = false; // was the button pressed? yes/no
+
+// constants
 const int MIN_DRIVE_PWM = 60;
-const unsigned long debounceDelay = 200;
-const float leftPulsesPerCm = 13.53;     // Enter your measured value
-const float rightPulsesPerCm = 13.34;    // Enter your measured value
+const unsigned long debounceDelay = 200;  // presses closer together than 200 ms are ignored (debounce)
+const float leftPulsesPerCm = 13.53;     // encoder pulses per cm of travel (measured)
+const float rightPulsesPerCm = 13.34;    // encoder pulses per cm of travel (measured)
+const int headingTolerance = 4;  // turn is finished once the heading is within +-4 degrees of the target
 
-int mode = 0;
-int xValue, yValue;
-float xValuePercentage, yValuePercentage;
-int joystickButtonPin = 18;
+// non constant variables
+int mode = 0; // 0 = ESP/web mode, 1 = joystick drive mode
+int xValue, yValue; // joysticks current x and y value around ~500 in the middle (on rest) for both
+float xValuePercentage, yValuePercentage; // percentage of the x and y values
+float heading = 0; //  current compass heading in degrees (0-359), corrected by headingOffset
+float headingOffset = 0.0; // raw compass value that counts as north (set at startup or by Calibrate)
+String headingCommand = ""; // command for turning
+String driveCommand = ""; // command for driving
+int driveSpeedPercent = 39; // base percentage for webpage
 
-const int headingTolerance = 4;
-const float HEADING_KP = 3.0;
-const int turnAngle = 110;
-float heading = 0;
-float headingOffset = 0.0;
-String headingCommand = "";
-String driveCommand = "";
-int driveSpeedPercent = 39;
 
+// Setup, we get the LCD Serial Wires and Pins setup
 void setup() {
   lcd.begin(20,4);
   Serial.begin(9600);
@@ -48,22 +51,24 @@ void setup() {
   }
   
   else {
-    Serial.println("Face true north and reset"); // ERROR: compass not found at startup
+    Serial.println("Face true north and reset"); // ERROR handling: compass not found at startup
   }
   pinMode(Motor_L_dir_pin, OUTPUT);
   pinMode(Motor_R_dir_pin, OUTPUT);
   pinMode(Motor_L_pwm_pin, OUTPUT);
   pinMode(Motor_R_pwm_pin, OUTPUT);
-  pinMode(joystickButtonPin, INPUT_PULLUP);
+  pinMode(Joystick_Button_Pin, INPUT_PULLUP);
   pinMode(LEFT_ENCA, INPUT);
   pinMode(RIGHT_ENCA, INPUT);
-  attachInterrupt(digitalPinToInterrupt(joystickButtonPin), buttonInterrupt, FALLING);
+  attachInterrupt(digitalPinToInterrupt(Joystick_Button_Pin), buttonInterrupt, FALLING);
   attachInterrupt(digitalPinToInterrupt(LEFT_ENCA), leftEncoderISR, RISING);
   attachInterrupt(digitalPinToInterrupt(RIGHT_ENCA), rightEncoderISR, RISING);
 }
 
+
+// Loop where we have all our main functions 
 void loop() {
-  readCompass();
+  readCompass(); 
   showHeading();
   showPulses();
   readValues();
@@ -72,7 +77,7 @@ void loop() {
   yValue = analogRead(A9);
   xValuePercentage = (xValue/1023.0) * 100;
   yValuePercentage = (yValue/1023.0) * 100;
-
+  // If the button was pressed once then it switches to interface 2 then 1 etc
   if(counter % 2 == 0) {
     interface1();
   } else {
@@ -81,14 +86,16 @@ void loop() {
   if(buttonPressed) {
     counter++;
     buttonPressed = false;
-    while (Serial.available() > 0) Serial.read();
+    while (Serial.available() > 0) Serial.read(); // clear leftover serial data after switching mode
   }
+  // check if we're on drive mode
   if(mode == 1) 
-  controlCar();
+  controlCar(); // car might still move if you press the joystick button while controlling it needs fix *!
 
   delay(100);
 }
 
+//  Joystick button interrupt 
 void buttonInterrupt() {
   unsigned long now = millis();
   if (now - lastInterruptTime > debounceDelay) {
@@ -97,37 +104,41 @@ void buttonInterrupt() {
   lastInterruptTime = now;
 }
 
-
+// left pulse counter
 void leftEncoderISR() {
   leftPulses++;
 }
 
+// right pulse counter
 void rightEncoderISR() {
   rightPulses++;
 }
 
+// Drive car mode function
 void controlCar() {
 
 
-  int x = map(xValue, 0, 1023, -255, 255);
+  int x = map(xValue, 0, 1023, -255, 255); // map for speed 
   int y = map(yValue, 0, 1023, -255, 255);
 
   int leftMotor = y + x;
   int rightMotor = y - x;
 
+  // mixing y and x can push a value past the PWM range 
+  // so we clamp both motor speeds between -255 and 255
   leftMotor = constrain(leftMotor, -255, 255);
   rightMotor = constrain(rightMotor, -255, 255);
 
-
+  // Left motor: sign of leftMotor = direction, its size = speed
   if (leftMotor >= 0) {
-    digitalWrite(Motor_L_dir_pin, Motor_return);
-    analogWrite(Motor_L_pwm_pin, leftMotor);
+    digitalWrite(Motor_L_dir_pin, Motor_return); // positive (or zero): dir pin set to "return" "*! IMPORTANT one of the motors might be going backwards, probably the one in webpage line 271 probably fine to leave as is 
+    analogWrite(Motor_L_pwm_pin, leftMotor); // PWM 0-255 speed
   } 
   else {
-    digitalWrite(Motor_L_dir_pin, Motor_forward);
-    analogWrite(Motor_L_pwm_pin, -leftMotor);
+    digitalWrite(Motor_L_dir_pin, Motor_forward); // negative: opposite direction
+    analogWrite(Motor_L_pwm_pin, -leftMotor); // PWM can't be negative, so we flip the sign
   }
-
+  // Same logic as left motor
   if (rightMotor >= 0) {
     digitalWrite(Motor_R_dir_pin, Motor_return);
     analogWrite(Motor_R_pwm_pin, rightMotor);
@@ -140,29 +151,36 @@ void controlCar() {
 
 }
 
+// Reads a command line from the webpage
+// also runs the action
 void readValues(){
-  if (Serial.available() > 0){
-    String message = Serial.readStringUntil('\n');
+  if (Serial.available() > 0){  // we only do something if a message is waiting
+    String message = Serial.readStringUntil('\n');  // read up to the end of the line
 
     if (mode == 1) {                         // Drive mode: discard web commands
       Serial.print("Ignored (drive mode): ");
       Serial.println(message);
-      return;
+      return; 
     }
 
-    Serial.print("Message received, content: ");
-    Serial.println(message);
+    Serial.print("Message received, content: ");  // debug echo
+    Serial.println(message);  
 
     message.trim();
+
+    // "Move:<distance>" -> drives car by given distance
     if (message.startsWith("Move:")) {
       driveCommand = message;
       interface1();
       moveCar(message.substring(5).toInt());
     }
+    // "Speed:<1-100>" -> set drive speed as a percentage
     else if (message.startsWith("Speed:")){
       String value = message.substring(6);
       int percent = value.toInt();
-
+      
+      // Accept only 1-100
+      // (value == String(percent) rejects things like "50abc")
       if(percent >= 1 && percent <= 100 && value == String(percent)){
         driveSpeedPercent = percent;
         driveCommand = message + "%";
@@ -171,68 +189,51 @@ void readValues(){
         Serial.println(driveSpeedPercent);
       }
       else{
-        Serial.println("Enter number from 1 to 100"); // ERROR: invalid speed value
+        Serial.println("Enter number from 1 to 100"); // ERROR handling: invalid speed value
       }
     }
+    // "Turn:<degrees>" -> turn relative to the current heading
     else if (message.startsWith("Turn:")) {
       int turnDegrees = message.substring(5).toInt();
-      if (!readCompass()) {
-        Serial.println("Cannot turn: compass read failed."); // ERROR: compass read failed before turn
+      if (!readCompass()) {   // needs a fresh heading first
+        Serial.println("Cannot turn: compass read failed."); // ERROR handling: compass read failed before turn
         return;
       }
-      int target = ((int)heading + turnDegrees) % 360;
-      if (target < 0) target += 360;
+      int target = ((int)heading + turnDegrees) % 360;  // new absolute heading, 0-359
+      if (target < 0) target += 360;   // % can give negatives 
 
       headingCommand = "deg:" + String(target);
       interface1();
 
       Serial.print("Turning to heading: ");
       Serial.println(target);
-      find_heading(target);
+      find_heading(target); // rotate until compass gets the target 
     }
+    // "Calibrate:North" -> treat the direction the car faces right now as north
     else if (message == "Calibrate:North") {
       if (readCompass()) {
         // Recover the raw bearing before replacing the existing offset.
         headingOffset += heading;
-        if (headingOffset >= 360.0) headingOffset -= 360.0;
-        heading = 0.0;
+        if (headingOffset >= 360.0) headingOffset -= 360.0; // keep it between 0-360
+        heading = 0.0;  // make it 0 (north)
         showHeading();
       } else {
         Serial.println("Cannot calibrate: compass read failed."); // ERROR handling
       }
     }
-    else if (message == "find:North") {
-      find_heading(0);
-    }
-    else if (message.indexOf("LCD") > -1){
-      Serial.println("Command = LCD ");
-      int pos_s = message.indexOf(":");
-      if (pos_s > -1){
-        String stat = message.substring(pos_s + 1);
-        lcd.setCursor(0,0);
-        lcd.print(stat);
-      }
-    }
-    else if(message.indexOf("dist") > -1){
-      Serial.println("Command = dist ");
-      int pos_s = message.indexOf(":");
-      if (pos_s > -1){
-        driveCommand = message;
-        interface1();
-        int distance = message.substring(pos_s + 1).toInt();
-        moveCar(distance);
-      }
-    }
+    // Any message containing "degree" -> handled by a diff function
     else if(message.indexOf("degree") > -1){
       Serial.println("Command = degree ");
       handleDegreeCommand(message);
     }
     else{
-      Serial.println("Unknown command"); // ERROR: unknown command from ESP
+      Serial.println("Unknown command"); // ERROR handling: unknown command from ESP
     }
   }
 }
 
+// function to handle degree commands, rejects values outside 0-359
+// refreshes LCD, finds the new targeted degree
 void handleDegreeCommand(String message) {
   int pos = message.indexOf(':');
   if (pos == -1) return;
@@ -240,7 +241,7 @@ void handleDegreeCommand(String message) {
 
   int degree = message.substring(pos + 1).toInt();
   if (degree < 0 || degree >= 360) {
-    Serial.println("Heading must be between 0 and 359 degrees.");  // ERROR: heading out of range
+    Serial.println("Heading must be between 0 and 359 degrees.");  // ERROR handling: heading out of range
     return;
   }
 
@@ -251,40 +252,46 @@ void handleDegreeCommand(String message) {
   find_heading(degree);
 }
 
+// Moves the car a certain distance
 void moveCar(int distanceCm) {
   if (distanceCm == 0) return;
 
-  if (leftPulsesPerCm <= 0 || rightPulsesPerCm <= 0) {
-    Serial.println("Enter both pulses-per-cm values first.");  // ERROR: encoder not calibrated
+  if (leftPulsesPerCm <= 0 || rightPulsesPerCm <= 0) { // *! this never really triggers but should be okay to leave as is 
+    Serial.println("Enter both pulses-per-cm values first.");  // ERROR handling: encoder not calibrated
     return;
   }
 
-  float distance = distanceCm;
-  if (distance < 0) distance = -distance;
-  unsigned long leftTarget  = (unsigned long)(distance * leftPulsesPerCm + 0.5);
-  unsigned long rightTarget = (unsigned long)(distance * rightPulsesPerCm + 0.5);
-  if (leftTarget > 0) leftTarget--;
+  float distance = distanceCm; // the distance we get from a command 
+  if (distance < 0) distance = -distance; 
+  unsigned long leftTarget  = (unsigned long)(distance * leftPulsesPerCm + 0.5);  // pulses needed = cm × pulses-per-cm, +0.5 so the cast rounds instead of truncating (5 cm -> 68 pulses)
+  unsigned long rightTarget = (unsigned long)(distance * rightPulsesPerCm + 0.5); // same logic as above
+  if (leftTarget > 0) leftTarget--; // decrease by 1 because the car can coast a bit after the PWM is cut, so our earlier 68 pulses is 67 instead
   if (rightTarget > 0) rightTarget--;
 
-  int direction = (distanceCm < 0) ? Motor_return : Motor_forward;
+  int direction = (distanceCm < 0) ? Motor_return : Motor_forward; // negative distance = reverse 
   digitalWrite(Motor_L_dir_pin, direction);
   digitalWrite(Motor_R_dir_pin, direction);
 
-  noInterrupts();
+  noInterrupts(); 
   leftPulses = 0;
   rightPulses = 0;
   interrupts();
 
-  int motorPwm = map(driveSpeedPercent, 1, 100, MIN_DRIVE_PWM, 255);
-  analogWrite(Motor_L_pwm_pin, max(MIN_DRIVE_PWM, motorPwm - 10));
+  // So in the webpage mode you can set the speed from 1-100, MIN_DRIVE_PWM is there because at less than 60 the motors are just not powerful enough
+  // this is why we map it from 1-100% to 60-255
+  int motorPwm = map(driveSpeedPercent, 1, 100, MIN_DRIVE_PWM, 255); 
+  analogWrite(Motor_L_pwm_pin, max(MIN_DRIVE_PWM, motorPwm - 10)); // Why does the left motor run 10 PWM slower??? *!
   analogWrite(Motor_R_pwm_pin, motorPwm);
 
   bool leftRunning = true;
   bool rightRunning = true;
   unsigned long lastLeftCount = 0, lastRightCount = 0;
   unsigned long lastProgressTime = millis();
-  const unsigned long STALL_TIMEOUT = 1000;   // ms with no new pulses = stalled
+  const unsigned long STALL_TIMEOUT = 1000;   // ERROR handling 1000 ms with no new pulses = stalled
 
+  // while either motor is running 
+  // check pulses
+  // check if we reached target 
   while (leftRunning || rightRunning) {
     unsigned long leftCount, rightCount;
 
@@ -314,41 +321,38 @@ void moveCar(int distanceCm) {
     if (millis() - lastProgressTime >= STALL_TIMEOUT) {
       analogWrite(Motor_L_pwm_pin, 0);
       analogWrite(Motor_R_pwm_pin, 0);
-      Serial.println("Stopped: encoder stalled"); // ERROR: encoder stalled / wheel blocked
+      Serial.println("Stopped: encoder stalled"); // ERROR handling: encoder stalled / wheel blocked
       break;
     }
   }
 
-  noInterrupts();
-  unsigned long finalLeft = leftPulses;
-  unsigned long finalRight = rightPulses;
-  interrupts();
-
   showPulses();
 }
 
-
+// interface 1 for ESP Mode (sets mode to 0)
 void interface1() {
     lcd.setCursor(0, 0);
-    lcd.print("Mode: ESP     ");          
+    lcd.print("Mode: ESP     ");    // Shows that it's in ESP mode      
     lcd.setCursor(0, 1);                        
-    lcd.print(headingCommand.substring(0, 10)); 
+    lcd.print(headingCommand.substring(0, 10)); // shows the command used for heading
     lcd.print("    ");                          
-    lcd.print((driveCommand + "          ").substring(0, 10));
+    lcd.print((driveCommand + "          ").substring(0, 10)); // shows the command used for driving a certain distance
     mode = 0;
 }
 
-void interface2() {
+// interface 2 for Joystick mode (sets mode to 1)
+void interface2() { 
     lcd.setCursor(0, 0);
     lcd.print("Mode: Joystick");
     lcd.setCursor(0, 1);
     char joystickRow[21];
-    snprintf(joystickRow, sizeof(joystickRow), "X:%3d%%    Y:%3d%%    ",
+    snprintf(joystickRow, sizeof(joystickRow), "X:%3d%%    Y:%3d%%    ", // fuck was wrong with the last one wally, wtf does any of this mean *!
              (int)xValuePercentage, (int)yValuePercentage);
     lcd.print(joystickRow);
     mode = 1;
 }
 
+// Shows the counted pulses on the lcd screen 
 void showPulses() {
   noInterrupts();
   unsigned long l = leftPulses;
@@ -364,12 +368,13 @@ void showPulses() {
   lcd.print(r / rightPulsesPerCm, 1); lcd.print("cm     ");
 }
 
+// I2C compass degrees read  
 bool readCompass() {
-  Wire.beginTransmission(CMPS14_address);
-  Wire.write(0x01);
-  byte err = Wire.endTransmission(false);
+  Wire.beginTransmission(CMPS14_address); // begins talking to the CMPS14  
+  Wire.write(0x01); // register 0x01 = 8-bit bearing (0-255)
+  byte err = Wire.endTransmission(false); 
 
-  if (err != 0) {
+  if (err != 0) { // ERROR handling: can't talk to the CMPS14
     Serial.print("err: ");
     Serial.println(err);
     return false;
@@ -379,7 +384,7 @@ bool readCompass() {
 
   if (Wire.available()) {
     uint8_t bearing = Wire.read();
-    heading = bearing * 360.0 / 256.0 - headingOffset;
+    heading = bearing * 360.0 / 256.0 - headingOffset; // convert 0-255 to degrees, then subtract the north offset
     if (heading < 0) {
       heading = heading + 360;
     }
@@ -389,6 +394,10 @@ bool readCompass() {
   return false;
 }
 
+// "calculates" the direction the car is currently heading 
+// 23-67 NE, 68-112 E, 113-157 SE, 158-202 S, 203-247 SW
+// 248-292 W 293-337 NW 338-22 N
+// heading can't be more than 360 or less than 0
 void showHeading() {
   String direction;
 
@@ -410,10 +419,6 @@ void showHeading() {
     direction = "N";
   }
 
-  /*Serial.print(heading);
-  Serial.print(" ");
-  Serial.println(direction);*/
-
   lcd.setCursor(14, 0);
   lcd.print("      ");
   lcd.setCursor(14, 0);
@@ -422,15 +427,17 @@ void showHeading() {
   lcd.print(direction);
 }
 
+// Moves the car left or right
+// depending on what degree it needs to turn to
 void find_heading(int given_degree) {
-  if (driveCommand == "failure") {
-    driveCommand = "";
-    interface1();
+  if (driveCommand == "failure") { // ERROR handling: clear an old "failure" message from the LCD before a new turn
+    driveCommand = "";             // ERROR handling: remove the failure text
+    interface1();                  // ERROR handling: redraw the LCD without it
   }
-
-  unsigned long startTime = millis();
-  bool turnFailed = false;
-  bool lastClockwise = false;
+  // ERROR handling, we start counting the time from start till possible failure/success
+  unsigned long startTime = millis(); // ERROR handling: time the turn started, used for escalation
+  bool turnFailed = false;            // ERROR handling: set to true if the turn times out
+  bool lastClockwise = false;         // ERROR handling: remembers the original direction so we can try the opposite one
 
   while (true) {
     if (!readCompass()) {
@@ -438,30 +445,31 @@ void find_heading(int given_degree) {
       break;
     }
 
-    showHeading();
+    showHeading(); // direction it's facing
 
-    float error = given_degree - heading;
+    float error = given_degree - heading; // shortest-turn error: -180..180, positive = turn clockwise
     if (error > 180) error -= 360;
     if (error < -180) error += 360;
 
     if (abs(error) <= headingTolerance) break;
 
-    unsigned long turnElapsed = millis() - startTime;
+    unsigned long turnElapsed = millis() - startTime; // ERROR handling: how long we've been trying to turn
     bool clockwise = error > 0;
     int speed = 100;
 
     // ERROR handling: Escalate if the target heading has not been reached.
-    if (turnElapsed >= 15000) {
-      turnFailed = true;
-      break;
-    } else if (turnElapsed >= 10000) {
-      clockwise = !lastClockwise;
-      speed = 255;
-    } else {
-      lastClockwise = clockwise;
-      if (turnElapsed >= 5000) speed = 255;
+    // Escalation: <5 s speed 100, 5-10 s full speed, 10-15 s full speed in the opposite direction, 15 s+ give up (failure)
+    if (turnElapsed >= 15000) {               // ERROR handling: 15 s+ -> stop trying
+      turnFailed = true;                      // ERROR handling: mark the turn as failed
+      break;                                  // ERROR handling: leave the turning loop
+    } else if (turnElapsed >= 10000) {        // ERROR handling: 10-15 s -> try the other way
+      clockwise = !lastClockwise;             // ERROR handling: reverse the original direction
+      speed = 255;                            // ERROR handling: full speed
+    } else {                                  // ERROR handling: under 10 s -> normal turn
+      lastClockwise = clockwise;              // ERROR handling: save the direction for the reverse step
+      if (turnElapsed >= 5000) speed = 255;   // ERROR handling: 5-10 s -> try harder (full speed)
     }
-
+    // clockwise: left wheel forward, right wheel back (spin in place)
     digitalWrite(Motor_L_dir_pin, clockwise ? Motor_forward : Motor_return);
     digitalWrite(Motor_R_dir_pin, clockwise ? Motor_return : Motor_forward);
     analogWrite(Motor_L_pwm_pin, speed);
