@@ -28,7 +28,7 @@ const int MIN_DRIVE_PWM = 60;
 const unsigned long debounceDelay = 200;  // presses closer together than 200 ms are ignored (debounce)
 const float leftPulsesPerCm = 13.53;     // encoder pulses per cm of travel (measured)
 const float rightPulsesPerCm = 13.34;    // encoder pulses per cm of travel (measured)
-const int headingTolerance = 4;  // turn is finished once the heading is within +-4 degrees of the target
+const int headingTolerance = 2;  // turn is finished once the heading is within +-4 degrees of the target
 
 // non constant variables
 int mode = 0; // 0 = ESP/web mode, 1 = joystick drive mode
@@ -79,6 +79,10 @@ void loop() {
   yValuePercentage = (yValue/1023.0) * 100;
   // If the button was pressed once then it switches to interface 2 then 1 etc
   if(counter % 2 == 0) {
+    if (mode == 1) {
+      analogWrite(Motor_L_pwm_pin, 0);
+      analogWrite(Motor_R_pwm_pin, 0);
+    }
     interface1();
   } else {
    interface2();
@@ -90,7 +94,7 @@ void loop() {
   }
   // check if we're on drive mode
   if(mode == 1) 
-  controlCar(); // car might still move if you press the joystick button while controlling it needs fix *!
+  controlCar();
 
   delay(100);
 }
@@ -199,10 +203,11 @@ void readValues(){
         Serial.println("Cannot turn: compass read failed."); // ERROR handling: compass read failed before turn
         return;
       }
-      int target = ((int)heading + turnDegrees) % 360;  // new absolute heading, 0-359
+      int target = ((int)round(heading) + turnDegrees) % 360;  // new absolute heading, 0-359
       if (target < 0) target += 360;   // % can give negatives 
 
       headingCommand = "deg:" + String(target);
+      driveCommand = message;
       interface1();
 
       Serial.print("Turning to heading: ");
@@ -248,6 +253,13 @@ void handleDegreeCommand(String message) {
   message.trim();
   headingCommand = message;
   headingCommand.replace("degree", "deg");
+  switch (degree) {
+    case 0:   driveCommand = "Find:North"; break;
+    case 90:  driveCommand = "Find:East"; break;
+    case 180: driveCommand = "Find:South"; break;
+    case 270: driveCommand = "Find:West"; break;
+    default:  driveCommand = message; break;
+  }
   interface1();
   find_heading(degree);
 }
@@ -280,7 +292,7 @@ void moveCar(int distanceCm) {
   // So in the webpage mode you can set the speed from 1-100, MIN_DRIVE_PWM is there because at less than 60 the motors are just not powerful enough
   // this is why we map it from 1-100% to 60-255
   int motorPwm = map(driveSpeedPercent, 1, 100, MIN_DRIVE_PWM, 255); 
-  analogWrite(Motor_L_pwm_pin, max(MIN_DRIVE_PWM, motorPwm - 10)); // Why does the left motor run 10 PWM slower??? *!
+  analogWrite(Motor_L_pwm_pin, max(MIN_DRIVE_PWM, motorPwm - 10));
   analogWrite(Motor_R_pwm_pin, motorPwm);
 
   bool leftRunning = true;
@@ -334,21 +346,24 @@ void interface1() {
     lcd.setCursor(0, 0);
     lcd.print("Mode: ESP     ");    // Shows that it's in ESP mode      
     lcd.setCursor(0, 1);                        
-    lcd.print(headingCommand.substring(0, 10)); // shows the command used for heading
-    lcd.print("    ");                          
-    lcd.print((driveCommand + "          ").substring(0, 10)); // shows the command used for driving a certain distance
+    lcd.print((headingCommand + "          ").substring(0, 10));
+    lcd.setCursor(10, 1);
+    lcd.print((driveCommand + "          ").substring(0, 10));
     mode = 0;
 }
 
 // interface 2 for Joystick mode (sets mode to 1)
-void interface2() { 
+void interface2() {
     lcd.setCursor(0, 0);
-    lcd.print("Mode: Joystick");
+    lcd.print("Mode:Joystick");
     lcd.setCursor(0, 1);
-    char joystickRow[21];
-    snprintf(joystickRow, sizeof(joystickRow), "X:%3d%%    Y:%3d%%    ", // fuck was wrong with the last one wally, wtf does any of this mean *!
-             (int)xValuePercentage, (int)yValuePercentage);
-    lcd.print(joystickRow);
+    lcd.print("                    "); // clear the previous command or joystick values
+    lcd.setCursor(0, 1);
+    lcd.print("X:");
+    lcd.print((int)xValuePercentage);
+    lcd.print("%  Y:");
+    lcd.print((int)yValuePercentage);
+    lcd.print("%");
     mode = 1;
 }
 
@@ -439,7 +454,7 @@ void find_heading(int given_degree) {
   bool turnFailed = false;            // ERROR handling: set to true if the turn times out
   bool lastClockwise = false;         // ERROR handling: remembers the original direction so we can try the opposite one
 
-  while (true) {
+  while (!buttonPressed) {
     if (!readCompass()) {
       Serial.println("Compass read failed"); // ERROR handling
       break;
@@ -455,7 +470,7 @@ void find_heading(int given_degree) {
 
     unsigned long turnElapsed = millis() - startTime; // ERROR handling: how long we've been trying to turn
     bool clockwise = error > 0;
-    int speed = 100;
+    int speed = 90;
 
     // ERROR handling: Escalate if the target heading has not been reached.
     // Escalation: <5 s speed 100, 5-10 s full speed, 10-15 s full speed in the opposite direction, 15 s+ give up (failure)
