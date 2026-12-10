@@ -6,9 +6,13 @@ An Arduino Mega robot car that can be driven with a joystick or controlled from 
 
 ## Pictures
 
-<!-- Add photos to the images/ folder and uncomment the lines below -->
-<!-- ![The car](images/car.jpg) -->
-<!-- ![Web control page](images/web-page.png) -->
+![Robot car on a lab bench next to a laptop showing the web controls](images/IMG_7083.jpg)
+
+*The lab setup with the ESP8266 web interface open on the laptop. The page lets the operator set the speed, drive forward or backward by 10 or 50 cm, and turn to a compass heading.*
+
+![Overhead view of the robot car, Arduino Mega, ESP8266, joystick, and LCD](images/IMG_7085.jpg)
+
+*A close-up of the prototype wiring. The LCD shows ESP mode, a heading of 196° (south), and measured wheel travel of 10.2 cm on the left and 10.1 cm on the right for a 10 cm reverse command.*
 
 ## Features
 
